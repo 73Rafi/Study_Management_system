@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # StudyNest
 
 A responsive student planner for Bangladesh. Use Node.js 24 or later for built-in SQLite support.
@@ -51,3 +52,6 @@ SQLite stores accounts, student profiles, grade bands and planner entries in rel
 These are design responses to published research. Student usability testing and validation with Bangladeshi teachers remain to be done.
 
 The banner is an AI-generated illustration inspired by Curzon Hall in Dhaka. Plus Jakarta Sans and Lucide licenses are included in public/.
+=======
+# Study_Management_system
+>>>>>>> df5af58372e7ec165b4bed69620f9af4de1c96ca
