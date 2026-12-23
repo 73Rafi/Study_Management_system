@@ -25,7 +25,7 @@ function tutorCard() {
     <div class="heading">${ic("messages-square", 22)}<h3>Study chat</h3>
     <button type="button" id="new-chat" class="link" ${!turns.length && !pending && !chatError ? "hidden" : ""}>New chat</button></div>
     <div id="tutor-history" role="region" aria-label="Conversation" tabindex="0">${chatHistory()}</div>
-    <p id="tutor-status" role="status">${esc(pending ? "Tutor is replying…" : chatError)}</p>
+      <p id="tutor-status" role="status">${esc(pending ? pending.status : chatError)}</p>
     <form id="tutor-form"><label for="tutor-input">Your question</label>
     <textarea id="tutor-input" rows="2" maxlength="2000" placeholder="Ask about a topic or type a follow-up…" required>${esc(draft)}</textarea>
     <div class="tutor-controls"><small>Local AI · Chat clears on refresh</small>
@@ -59,7 +59,12 @@ function refreshTutor(focus = false) {
 async function askTutor() {
   const question = draft.trim();
   if (!user || pending || !question) return;
-  const request = { question, answer: "", controller: new AbortController() };
+  const request = {
+    question,
+    answer: "",
+    status: "Connecting to the local tutor…",
+    controller: new AbortController(),
+  };
   pending = request;
   draft = "";
   chatError = "";
@@ -88,10 +93,13 @@ async function askTutor() {
         if (!line) continue;
         const event = JSON.parse(line);
         if (event.error) throw Error(event.error);
+        if (event.status) request.status = event.status;
         if (event.text) request.answer += event.text;
         if (event.done) complete = true;
       }
       const history = document.querySelector("#tutor-history");
+      const status = document.querySelector("#tutor-status");
+      if (status) status.textContent = request.status;
       if (history) {
         const atBottom =
           history.scrollTop + history.clientHeight >= history.scrollHeight - 30;

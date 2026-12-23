@@ -793,7 +793,8 @@ function coach() {
               "primary",
             ) +
             '<p id="answer" class="pre"></p>'
-        : "<p>AI generation needs a signed-in account and a server API key. The local plan works without sending your data anywhere.</p>",
+        : "<p>Ask the tutor to explain a topic, solve a practice question or help plan your next study session.</p>" +
+          btn("focus-tutor", "Ask the tutor", "messages-square", "primary"),
     )
   );
 }
@@ -1167,6 +1168,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (a === "alerts") return alerts();
+  if (a === "focus-tutor") {
+    const panel = $("#tutor-panel");
+    panel?.scrollIntoView({behavior:"smooth",block:"center"});
+    setTimeout(() => $("#tutor-input")?.focus({preventScroll:true}), 200);
+    return;
+  }
   if (a === "level")
     return modal(
       "Student profile",
