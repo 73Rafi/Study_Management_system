@@ -93,25 +93,108 @@ app.post(
       !u
     )
       return res.status(401).send("Incorrect username or password.");
-    sessions.delete(token(req));
-    const id = crypto.randomBytes(32).toString("hex");
-    sessions.set(id, { userId: u.id, until: Date.now() + ttl });
-    res.cookie("nest", id, {
-      httpOnly: true,
-      sameSite: "strict",
-      secure:
-        req.secure ||
-        req.headers["x-forwarded-proto"] === "https" ||
-        process.env.NODE_ENV === "production",
-      maxAge: ttl,
-    });
-    reply(u, res);
+    establishSession(req, res, u);
   },
 );
 function reply({ id, username, version }, res) {
   const state = store.readState(id);
   res.json({ username, state, version, ai: !!process.env.OPENAI_API_KEY });
 }
+function establishSession(req, res, u) {
+  sessions.delete(token(req));
+  const id = crypto.randomBytes(32).toString("hex");
+  sessions.set(id, { userId: u.id, until: Date.now() + ttl });
+  res.cookie("nest", id, {
+    httpOnly: true,
+    sameSite: "strict",
+    secure:
+      req.secure ||
+      req.headers["x-forwarded-proto"] === "https" ||
+      process.env.NODE_ENV === "production",
+    maxAge: ttl,
+  });
+  reply(u, res);
+}
+app.post(
+  "/api/sso/login",
+  rateLimit({ windowMs: 600000, limit: 20 }),
+  async (req, res) => {
+    const { ticket } = req.body || {};
+    const secret = process.env.STUDYNEST_SSO_SECRET;
+    const exchangeUrl = process.env.SCHOOL_SSO_EXCHANGE_URL;
+    if (!secret || !exchangeUrl) return res.status(503).send("School sign-in is not configured.");
+    if (typeof ticket !== "string" || !/^[A-Za-z0-9_-]{40,100}$/.test(ticket))
+      return res.status(400).send("Invalid or expired school sign-in ticket.");
+
+    let endpoint;
+    try {
+      endpoint = new URL(exchangeUrl);
+    } catch {
+      return res.status(503).send("School sign-in is not configured.");
+    }
+    if (endpoint.protocol !== "https:" && endpoint.hostname !== "localhost")
+      return res.status(503).send("School sign-in requires HTTPS.");
+
+    let schoolUser;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "devloop-sms",
+          "X-StudyNest-SSO-Secret": secret,
+        },
+        body: JSON.stringify({ ticket }),
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return res.status(401).send("School sign-in ticket is invalid or expired.");
+      schoolUser = (await response.json()).user;
+    } catch (error) {
+      const reason = error?.cause?.code || error?.name || "exchange_failed";
+      console.error(`[sso] School ticket exchange failed: ${reason}`);
+      const message = process.env.NODE_ENV === "production"
+        ? "Could not verify the school sign-in. Try again."
+        : `Could not verify the school sign-in (${reason}). Check SCHOOL_SSO_EXCHANGE_URL and the school server.`;
+      return res.status(503).send(message);
+    }
+
+    if (
+      !schoolUser ||
+      schoolUser.role !== "student" ||
+      !Number.isSafeInteger(schoolUser.school_id) ||
+      !Number.isSafeInteger(schoolUser.grade) ||
+      typeof schoolUser.student_code !== "string" ||
+      !/^[\p{L}\p{M}0-9_-]{1,40}$/u.test(schoolUser.student_code) ||
+      typeof schoolUser.sub !== "string" ||
+      schoolUser.sub !== `school:${schoolUser.school_id}:student:${schoolUser.student_code}` ||
+      typeof schoolUser.name !== "string" ||
+      typeof schoolUser.school_name !== "string"
+    )
+      return res.status(401).send("School returned an invalid student identity.");
+
+    let u = store.findSsoIdentity(schoolUser.sub);
+    if (!u) {
+      const passwordHash = await bcrypt.hash(crypto.randomBytes(48).toString("base64url"), 12);
+      try {
+        u = store.createSsoIdentity({
+          subject: schoolUser.sub,
+          schoolId: schoolUser.school_id,
+          studentCode: schoolUser.student_code,
+          name: schoolUser.name.slice(0, 120),
+          schoolName: schoolUser.school_name.slice(0, 120),
+          grade: schoolUser.grade,
+          hash: passwordHash,
+        });
+      } catch {
+        u = store.findSsoIdentity(schoolUser.sub);
+        if (!u) return res.status(503).send("Could not create the StudyNest account. Try again.");
+      }
+    }
+    u = store.syncSsoProfile(schoolUser.sub, schoolUser.grade, schoolUser.school_name) || u;
+    establishSession(req, res, u);
+  },
+);
 app.use("/api", (req, res, next) => {
   let s = sessions.get(token(req));
   if (!s || s.until < Date.now())

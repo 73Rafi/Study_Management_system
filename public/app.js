@@ -1355,12 +1355,27 @@ function tick() {
   }
 }
 (async () => {
+  let ssoError;
+  const ticket = new URLSearchParams(location.hash.slice(1)).get("sso_ticket");
+  if (ticket) {
+    history.replaceState(null, "", location.pathname + location.search);
+    try {
+      user = await api("sso/login", { ticket });
+      db = user.state || fresh(user.username);
+      inWorkspace = true;
+    } catch (error) {
+      ssoError = error.message;
+    }
+  }
   try {
-    user = await api("me");
-    db = user.state || fresh(user.username);
-    inWorkspace = true;
+    if (!user && !ssoError) {
+      user = await api("me");
+      db = user.state || fresh(user.username);
+      inWorkspace = true;
+    }
   } catch {}
   render();
+  if (ssoError) toast("School sign-in failed. " + ssoError);
   tick();
   setInterval(tick, 10000);
 })();

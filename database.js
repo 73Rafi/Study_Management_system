@@ -18,6 +18,11 @@ db.exec(`
     id INTEGER PRIMARY KEY, username TEXT NOT NULL, login_key TEXT NOT NULL UNIQUE,
     hash TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS sso_identities (
+    subject TEXT PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    school_id INTEGER NOT NULL, student_code TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS profiles (
     user_id INTEGER PRIMARY KEY REFERENCES users(id), name TEXT NOT NULL, level INTEGER NOT NULL,
     remind INTEGER NOT NULL, institution TEXT NOT NULL, goal TEXT NOT NULL, grading_text TEXT NOT NULL
@@ -199,6 +204,9 @@ function readState(id) {
 const addUser = db.prepare(
   "INSERT INTO users (username,login_key,hash,version) VALUES (?,?,?,?)",
 );
+const findSsoIdentity = db.prepare(
+  `SELECT u.* FROM sso_identities i JOIN users u ON u.id=i.user_id WHERE i.subject=?`,
+);
 transaction(() => {
   if (db.prepare("SELECT 1 FROM migrations WHERE name='legacy-users'").get())
     return;
@@ -225,6 +233,52 @@ module.exports = {
     db.prepare("SELECT * FROM users WHERE login_key=?").get(name.toLowerCase()),
   byId: (id) => db.prepare("SELECT * FROM users WHERE id=?").get(id),
   create: (name, hash) => addUser.run(name, name.toLowerCase(), hash, 0),
+  findSsoIdentity: (subject) => findSsoIdentity.get(subject),
+  syncSsoProfile: (subject, grade, schoolName) =>
+    transaction(() => {
+      const user = findSsoIdentity.get(subject);
+      if (!user) return null;
+      const level = grade <= 7 ? 0 : grade <= 10 ? 1 : grade <= 12 ? 2 : 3;
+      const profile = db.prepare("SELECT level FROM profiles WHERE user_id=?").get(user.id);
+      if (profile && profile.level !== level) {
+        db.prepare("UPDATE profiles SET level=? WHERE user_id=?").run(level, user.id);
+        db.prepare("DELETE FROM grading_bands WHERE user_id=?").run(user.id);
+        const bands = level === 3
+          ? [[0, 0], [60, 2], [76, 2.67], [80, 3], [86, 3.67], [90, 4]]
+          : [[0, 0], [33, 1], [40, 2], [50, 3], [60, 3.5], [70, 4], [80, 5]];
+        const insertBand = db.prepare("INSERT INTO grading_bands VALUES (?,?,?)");
+        for (const [minimum, points] of bands) insertBand.run(user.id, minimum, points);
+      }
+      db.prepare("UPDATE profiles SET institution=? WHERE user_id=?").run(schoolName, user.id);
+      return user;
+    }),
+  createSsoIdentity: ({ subject, schoolId, studentCode, name, schoolName, grade, hash }) =>
+    transaction(() => {
+      const existing = findSsoIdentity.get(subject);
+      if (existing) return existing;
+
+      const safeCode = String(studentCode).replace(/[^a-zA-Z0-9_-]/g, "-");
+      const base = `school-${schoolId}-${safeCode}`.slice(0, 32);
+      let username = base;
+      if (db.prepare("SELECT 1 FROM users WHERE login_key=?").get(username.toLowerCase())) {
+        const suffix = require("node:crypto").createHash("sha256").update(subject).digest("hex").slice(0, 8);
+        username = (`school-${schoolId}-${suffix}`).slice(0, 32);
+      }
+      const inserted = addUser.run(username, username.toLowerCase(), hash, 0);
+      const userId = Number(inserted.lastInsertRowid);
+      db.prepare("INSERT INTO sso_identities (subject,user_id,school_id,student_code) VALUES (?,?,?,?)")
+        .run(subject, userId, schoolId, studentCode);
+
+      const level = grade <= 7 ? 0 : grade <= 10 ? 1 : grade <= 12 ? 2 : 3;
+      db.prepare("INSERT INTO profiles VALUES (?,?,?,?,?,?,?)")
+        .run(userId, name, level, 1, schoolName, "", "");
+      const bands = level === 3
+        ? [[0, 0], [60, 2], [76, 2.67], [80, 3], [86, 3.67], [90, 4]]
+        : [[0, 0], [33, 1], [40, 2], [50, 3], [60, 3.5], [70, 4], [80, 5]];
+      const insertBand = db.prepare("INSERT INTO grading_bands VALUES (?,?,?)");
+      for (const [minimum, points] of bands) insertBand.run(userId, minimum, points);
+      return db.prepare("SELECT * FROM users WHERE id=?").get(userId);
+    }),
   readState,
   update: (id, version, state) =>
     transaction(() => {
